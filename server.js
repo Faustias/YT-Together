@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const PORT = Number(process.env.PORT) || 47842;
 const HOST = '127.0.0.1';
@@ -141,7 +141,7 @@ function findYtPipExe() {
 
 function killAllYtPip() {
   try {
-    spawn('taskkill', ['/F', '/IM', 'yt-pip.exe'], { windowsHide: true });
+    spawnSync('taskkill', ['/F', '/IM', 'yt-pip.exe'], { windowsHide: true, timeout: 2500 });
   } catch {}
 }
 
