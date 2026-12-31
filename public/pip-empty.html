@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>YouTube PiP - Empty</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      background: #0b0c10;
+      color: rgba(255, 255, 255, 0.55);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    .empty-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      text-align: center;
+      padding: 20px;
+    }
+    .empty-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: rgba(255, 255, 255, 0.72);
+    }
+    .empty-sub {
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.38);
+    }
+  </style>
+</head>
+<body>
+  <div class="empty-box">
+    <div class="empty-title">Empty</div>
+    <div class="empty-sub">Open a video in YouTube to display it here</div>
+  </div>
+</body>
+</html>

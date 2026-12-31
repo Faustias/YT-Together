@@ -260,7 +260,7 @@ const injectCss=()=>{{
 const ensurePill=()=>{{
   if(document.getElementById('__yt-pip-pill')||!document.body)return;
   const pill=document.createElement('div');pill.id='__yt-pip-pill';
-  pill.innerHTML=`<button id="__yt-dyn" title="Dynamic Opacity">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92" title="Opacity"><button id="__yt-lock" title="Lock / Unlock">🔓</button><button id="__yt-back" title="Return to App">↩</button><button id="__yt-close" title="Close PiP">✕</button>`;
+  pill.innerHTML=`<button id="__yt-dyn" title="Dynamic Opacity">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92" title="Opacity"><button id="__yt-lock" title="Lock / Unlock">🔓</button><button id="__yt-back" title="Return to App">↩ App</button><button id="__yt-close" title="Close PiP">✕</button>`;
   document.body.appendChild(pill);
   pill.querySelector('#__yt-dyn').onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
   pill.querySelector('#__yt-op').oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
@@ -271,8 +271,14 @@ const ensurePill=()=>{{
   }};
   pill.querySelector('#__yt-close').onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
 }};
-// Keep PiP strictly a pure video player (never show YouTube home feed!)
-setInterval(()=>{{injectCss();ensurePill();if(location.pathname==='/'&&lastVid){{location.replace('https://www.youtube.com/watch?v='+encodeURIComponent(lastVid));}}}},600);
+// Keep PiP strictly a pure video player (never show YouTube home feed - show Empty if no video!)
+setInterval(()=>{{
+  injectCss();
+  ensurePill();
+  if(location.hostname.includes('youtube.com')&&location.pathname==='/'){{
+    location.replace(API+'/pip-empty.html');
+  }}
+}},600);
 
 // Live Watch Together + Queue Sync inside YouTube PiP!
 let lastVid='',lastPaused=null,lastPush=0,lastCmdId=0,suppressUntil=0;
@@ -302,10 +308,15 @@ setInterval(()=>{{
     if(!d||!Array.isArray(d.commands)||d.commands.length===0)return;
     lastCmdId=d.latestId||lastCmdId;
     for(const c of d.commands){{
+      if(c.target&&c.target!=='all'&&c.target!=='yt-pip')continue;
       const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
-      if(c.cmd==='open_video'&&c.videoId&&c.videoId!==getVidId()){{
+      if(c.cmd==='empty'){{
+        if(v){{try{{v.pause();}}catch{{}}}}
+        if(!location.href.includes('/pip-empty.html'))location.replace(API+'/pip-empty.html');
+      }}else if(c.cmd==='open_video'&&c.videoId&&c.videoId!==getVidId()){{
         suppressUntil=Date.now()+2000;
-        location.href='https://www.youtube.com/watch?v='+encodeURIComponent(c.videoId);
+        const sec=Math.max(0,Math.floor(Number(c.currentTime)||0));
+        location.href='https://www.youtube.com/watch?v='+encodeURIComponent(c.videoId)+(sec>1?'&t='+sec+'s':'');
       }}else if(c.cmd==='playback'&&v){{
         suppressUntil=Date.now()+1000;
         if(typeof c.currentTime==='number'&&Number.isFinite(c.currentTime)){{

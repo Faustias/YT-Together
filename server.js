@@ -154,20 +154,18 @@ function launchYtPip(overrideVideoId = null, startTime = 0) {
       error: 'yt-pip.exe is not built yet. Build via GitHub Actions or use the built-in browser PiP.',
     };
   }
-  const vid = overrideVideoId || liveVideoState?.videoId || store.queue[0]?.videoId || '';
-  if (!vid) {
-    return {
-      ok: false,
-      error: 'Open a YouTube video first before launching PiP.',
-    };
-  }
-  const sec = Math.max(0, Math.floor(Number(startTime) || (liveVideoState?.videoId === vid ? (liveVideoState?.currentTime || 0) : 0)));
+  const vid = overrideVideoId || liveVideoState?.videoId || '';
+  const sec = vid ? Math.max(0, Math.floor(Number(startTime) || (liveVideoState?.videoId === vid ? (liveVideoState?.currentTime || 0) : 0))) : 0;
   killAllYtPip();
-  // Pause the main app video immediately so PiP and App never play double audio
-  pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
-  const targetUrl = sec > 1
-    ? `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}&t=${sec}s`
-    : `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`;
+  if (vid) {
+    // Pause main player immediately so video transfers seamlessly to PiP (never 2 videos playing!)
+    pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
+  }
+  const targetUrl = vid
+    ? (sec > 1
+        ? `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}&t=${sec}s`
+        : `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`)
+    : `http://${HOST}:${PORT}/pip-empty.html`;
   const profileDir = path.join(DATA_DIR, 'yt-webview-profile');
   fs.mkdirSync(profileDir, { recursive: true });
 
@@ -544,29 +542,51 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
-    // YouTube.com / PiP Live State & Remote Command Bridge (powers Watch Together in BOTH main window & PiP!)
+    // YouTube.com / PiP Live State & Remote Command Bridge (unified single-player state!)
     if (pathname === '/api/yt/live-state') {
       if (req.method === 'GET') {
         return sendJson(res, 200, { ok: true, state: liveVideoState });
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
+        const source = String(body.source || 'youtube-stage');
         const vid = extractYouTubeId(body.videoId || body.url || '');
-        if (vid) {
-          liveVideoState = {
-            videoId: vid,
-            url: `https://www.youtube.com/watch?v=${vid}`,
-            title: typeof body.title === 'string' ? body.title.slice(0, 200) : (liveVideoState?.videoId === vid ? liveVideoState.title : ''),
-            author: typeof body.author === 'string' ? body.author.slice(0, 100) : '',
-            thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-            paused: Boolean(body.paused),
-            currentTime: Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : 0,
-            duration: Number.isFinite(Number(body.duration)) ? Number(body.duration) : 0,
-            source: String(body.source || 'youtube-stage'),
-            updatedAt: Date.now(),
-          };
-          broadcastSse('yt-live', liveVideoState);
+        if (!vid) {
+          // User left /watch (no video active in main player) -> clear state & show Empty in PiP!
+          if (source === 'youtube-stage') {
+            liveVideoState = null;
+            if (pipState.running) {
+              pushLiveCmd({ cmd: 'empty', target: 'yt-pip' });
+            }
+            broadcastSse('yt-live', { videoId: '', empty: true });
+          }
+          return sendJson(res, 200, { ok: true });
         }
+
+        const prevVid = liveVideoState?.videoId || '';
+        // If PiP is already open and user picks a new video in the main YouTube app, transfer it straight into PiP!
+        if (pipState.running && source === 'youtube-stage') {
+          if (vid !== prevVid) {
+            pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
+            pushLiveCmd({ cmd: 'open_video', videoId: vid, currentTime: 0, paused: false, target: 'yt-pip' });
+          } else if (!body.paused) {
+            pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
+          }
+        }
+
+        liveVideoState = {
+          videoId: vid,
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          title: typeof body.title === 'string' ? body.title.slice(0, 200) : (liveVideoState?.videoId === vid ? liveVideoState.title : ''),
+          author: typeof body.author === 'string' ? body.author.slice(0, 100) : '',
+          thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          paused: Boolean(body.paused),
+          currentTime: Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : 0,
+          duration: Number.isFinite(Number(body.duration)) ? Number(body.duration) : 0,
+          source,
+          updatedAt: Date.now(),
+        };
+        broadcastSse('yt-live', liveVideoState);
         return sendJson(res, 200, { ok: true });
       }
     }
