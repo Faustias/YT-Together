@@ -182,6 +182,14 @@ try{{
     set(v){{__ipr=__ytAdblockOn?__stripAds(v):v;}}
   }});
 }}catch{{}}
+const __origJsonParse=JSON.parse;
+JSON.parse=function(text,reviver){{
+  const res=__origJsonParse.call(this,text,reviver);
+  if(__ytAdblockOn&&res&&typeof res==='object'){{
+    if(res.adPlacements||res.playerAds||res.adSlots||res.playerResponse?.adPlacements)__stripAds(res);
+  }}
+  return res;
+}};
 const __isAdUrl=(u)=>/doubleclick\.net|googlesyndication\.com|googleadservices\.com|\/pagead\/|\/api\/stats\/ads|\/ptracking|\/get_midroll_info/i.test(String(u||''));
 const __origFetch=window.fetch;
 if(typeof __origFetch==='function'){{
@@ -214,8 +222,8 @@ setInterval(()=>{{
   const isAd=Boolean(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')));
   if(isAd){{
     if(!__wasAd&&v){{__wasAd=true;__preAdMuted=v.muted;}}
-    const sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,button[class*="skip-ad"]');
-    if(sk){{try{{sk.click();}}catch{{}}}}
+    const sk=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button-slot button,button[class*="skip-ad"]');
+    if(sk){{try{{sk.click();sk.dispatchEvent(new MouseEvent('click',{{bubbles:true,cancelable:true}}));}}catch{{}}}}
     if(v){{
       try{{v.muted=true;v.playbackRate=16;if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-0.05);}}catch{{}}
     }}
@@ -260,16 +268,22 @@ const injectCss=()=>{{
 const ensurePill=()=>{{
   if(document.getElementById('__yt-pip-pill')||!document.body)return;
   const pill=document.createElement('div');pill.id='__yt-pip-pill';
-  pill.innerHTML=`<button id="__yt-dyn" title="Dynamic Opacity">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92" title="Opacity"><button id="__yt-lock" title="Lock / Unlock">🔓</button><button id="__yt-back" title="Return to App">↩ App</button><button id="__yt-close" title="Close PiP">✕</button>`;
+  const mkBtn=(id,txt,title)=>{{const b=document.createElement('button');b.type='button';b.id=id;b.textContent=txt;b.title=title;return b;}};
+  const bDyn=mkBtn('__yt-dyn','◐ Dyn','Dynamic Opacity');
+  const rng=document.createElement('input');rng.id='__yt-op';rng.type='range';rng.min='15';rng.max='100';rng.value='92';rng.title='Opacity';
+  const bLock=mkBtn('__yt-lock','🔓','Lock / Unlock');
+  const bBack=mkBtn('__yt-back','↩ App','Return to App');
+  const bClose=mkBtn('__yt-close','✕','Close PiP');
+  pill.append(bDyn,rng,bLock,bBack,bClose);
   document.body.appendChild(pill);
-  pill.querySelector('#__yt-dyn').onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
-  pill.querySelector('#__yt-op').oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
-  pill.querySelector('#__yt-lock').onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
-  pill.querySelector('#__yt-back').onclick=()=>{{
+  bDyn.onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
+  rng.oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
+  bLock.onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
+  bBack.onclick=()=>{{
     const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
     fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'return_to_app',videoId:getVidId(),currentTime:v?v.currentTime:0}})}});
   }};
-  pill.querySelector('#__yt-close').onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
+  bClose.onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
 }};
 // Keep PiP strictly a pure video player (never show YouTube home feed - show Empty if no video!)
 setInterval(()=>{{
