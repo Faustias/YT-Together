@@ -283,7 +283,10 @@ const ensurePill=()=>{{
     const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
     fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'return_to_app',videoId:getVidId(),currentTime:v?v.currentTime:0}})}});
   }};
-  bClose.onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
+  bClose.onclick=()=>{{
+    const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+    fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close',currentTime:v?v.currentTime:0}})}});
+  }};
 }};
 // Keep PiP strictly a pure video player (never show YouTube home feed - show Empty if no video!)
 setInterval(()=>{{
@@ -294,8 +297,8 @@ setInterval(()=>{{
   }}
 }},600);
 
-// Live Watch Together + Queue Sync inside YouTube PiP!
-let lastVid='',lastPaused=null,lastPush=0,lastCmdId=0,suppressUntil=0;
+// Live Watch Together + Bidirectional Main-Page Sync inside YouTube PiP!
+let lastVid='',lastPaused=null,lastPush=0,lastCmdId=0,suppressUntil=0,boundVid=null;
 const getVidId=()=>{{
   try{{
     const u=new URL(location.href);
@@ -304,16 +307,28 @@ const getVidId=()=>{{
     return m?m[1]:'';
   }}catch{{return '';}}
 }};
+const pushPipState=(extra={{}})=>{{
+  const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+  const vid=getVidId();
+  if(!v||!vid)return;
+  lastVid=vid;lastPaused=Boolean(v.paused);lastPush=Date.now();
+  const title=(document.querySelector('h1.ytd-watch-metadata')?.textContent||document.title.replace(/ - YouTube$/i,'')).trim().slice(0,180);
+  fetch(API+'/api/yt/live-state',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{videoId:vid,title,paused:Boolean(v.paused),currentTime:v.currentTime||0,duration:v.duration||0,source:'yt-pip',...extra}})}}).catch(()=>{{}});
+}};
 setInterval(()=>{{
   const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
   const vid=getVidId();
   if(!v||!vid)return;
+  if(boundVid!==v){{
+    boundVid=v;
+    v.addEventListener('seeked',()=>{{if(Date.now()>=suppressUntil)pushPipState({{seek:true}});}});
+    v.addEventListener('pause',()=>{{if(Date.now()>=suppressUntil)pushPipState({{pauseChanged:true}});}});
+    v.addEventListener('play',()=>{{if(Date.now()>=suppressUntil)pushPipState({{pauseChanged:true}});}});
+  }}
   const now=Date.now();
-  const changed=vid!==lastVid||(now>=suppressUntil&&Boolean(v.paused)!==lastPaused);
-  if(changed||now-lastPush>=1100){{
-    lastVid=vid;lastPaused=Boolean(v.paused);lastPush=now;
-    const title=(document.querySelector('h1.ytd-watch-metadata')?.textContent||document.title.replace(/ - YouTube$/i,'')).trim().slice(0,180);
-    fetch(API+'/api/yt/live-state',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{videoId:vid,title,paused:Boolean(v.paused),currentTime:v.currentTime||0,duration:v.duration||0,source:'yt-pip'}})}}).catch(()=>{{}});
+  const pauseChanged=now>=suppressUntil&&lastPaused!==null&&Boolean(v.paused)!==lastPaused;
+  if(vid!==lastVid||pauseChanged||now-lastPush>=1100){{
+    pushPipState({{pauseChanged}});
   }}
 }},650);
 

@@ -110,7 +110,8 @@ const pipState = {
   closeRequested: false,
 };
 
-let liveVideoState = null; // { videoId, url, title, author, paused, currentTime, duration, source, updatedAt }
+let mainVideoState = null; // Authoritative video currently open on the main YouTube page (null when on Home/Search!)
+let liveVideoState = null; // Latest active playback state (from main or PiP)
 let liveCmdSeq = 0;
 const liveCmdQueue = [];
 
@@ -154,12 +155,13 @@ function launchYtPip(overrideVideoId = null, startTime = 0) {
       error: 'yt-pip.exe is not built yet. Build via GitHub Actions or use the built-in browser PiP.',
     };
   }
-  const vid = overrideVideoId || liveVideoState?.videoId || '';
-  const sec = vid ? Math.max(0, Math.floor(Number(startTime) || (liveVideoState?.videoId === vid ? (liveVideoState?.currentTime || 0) : 0))) : 0;
+  // Only play a video in PiP if a video is actually open on the main page!
+  const vid = overrideVideoId || mainVideoState?.videoId || '';
+  const sec = vid ? Math.max(0, Math.floor(Number(startTime) || (mainVideoState?.videoId === vid ? (mainVideoState?.currentTime || 0) : 0))) : 0;
   killAllYtPip();
   if (vid) {
-    // Pause main player immediately so video transfers seamlessly to PiP (never 2 videos playing!)
-    pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
+    // Mute main player & show "Playing in PiP" badge (just like browser PiP - scrubbing & pause still work!)
+    pushLiveCmd({ cmd: 'enter_pip_mode', target: 'youtube-stage' });
   }
   const targetUrl = vid
     ? (sec > 1
@@ -545,7 +547,7 @@ const server = http.createServer(async (req, res) => {
     // YouTube.com / PiP Live State & Remote Command Bridge (unified single-player state!)
     if (pathname === '/api/yt/live-state') {
       if (req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, state: liveVideoState });
+        return sendJson(res, 200, { ok: true, state: liveVideoState, mainState: mainVideoState });
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
@@ -554,6 +556,7 @@ const server = http.createServer(async (req, res) => {
         if (!vid) {
           // User left /watch (no video active in main player) -> clear state & show Empty in PiP!
           if (source === 'youtube-stage') {
+            mainVideoState = null;
             liveVideoState = null;
             if (pipState.running) {
               pushLiveCmd({ cmd: 'empty', target: 'yt-pip' });
@@ -563,29 +566,49 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, { ok: true });
         }
 
-        const prevVid = liveVideoState?.videoId || '';
-        // If PiP is already open and user picks a new video in the main YouTube app, transfer it straight into PiP!
-        if (pipState.running && source === 'youtube-stage') {
-          if (vid !== prevVid) {
-            pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
-            pushLiveCmd({ cmd: 'open_video', videoId: vid, currentTime: 0, paused: false, target: 'yt-pip' });
-          } else if (!body.paused) {
-            pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
-          }
-        }
+        const prevMain = mainVideoState;
+        const curTime = Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : 0;
+        const isPaused = Boolean(body.paused);
+        const explicitSeek = Boolean(body.seek);
+        const explicitPause = Boolean(body.pauseChanged);
 
-        liveVideoState = {
+        const nextState = {
           videoId: vid,
           url: `https://www.youtube.com/watch?v=${vid}`,
           title: typeof body.title === 'string' ? body.title.slice(0, 200) : (liveVideoState?.videoId === vid ? liveVideoState.title : ''),
           author: typeof body.author === 'string' ? body.author.slice(0, 100) : '',
           thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
-          paused: Boolean(body.paused),
-          currentTime: Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : 0,
+          paused: isPaused,
+          currentTime: curTime,
           duration: Number.isFinite(Number(body.duration)) ? Number(body.duration) : 0,
           source,
           updatedAt: Date.now(),
         };
+
+        if (source === 'youtube-stage') {
+          mainVideoState = nextState;
+          // Mirror main page -> PiP seamlessly!
+          if (pipState.running) {
+            if (!prevMain || prevMain.videoId !== vid) {
+              pushLiveCmd({ cmd: 'enter_pip_mode', target: 'youtube-stage' });
+              pushLiveCmd({ cmd: 'open_video', videoId: vid, currentTime: curTime, paused: isPaused, target: 'yt-pip' });
+            } else if (explicitSeek || explicitPause) {
+              pushLiveCmd({ cmd: 'playback', paused: isPaused, currentTime: curTime, seek: true, target: 'yt-pip' });
+            }
+          }
+        } else if (source === 'yt-pip') {
+          // If main page has NO video, force PiP back to Empty!
+          if (!mainVideoState || !mainVideoState.videoId) {
+            pushLiveCmd({ cmd: 'empty', target: 'yt-pip' });
+            return sendJson(res, 200, { ok: true });
+          }
+          // Mirror PiP pause/seek back to main page so both timelines stay 100% locked together!
+          if (explicitSeek || explicitPause) {
+            pushLiveCmd({ cmd: 'playback', paused: isPaused, currentTime: curTime, seek: true, target: 'youtube-stage' });
+          }
+        }
+
+        liveVideoState = nextState;
         broadcastSse('yt-live', liveVideoState);
         return sendJson(res, 200, { ok: true });
       }
@@ -661,10 +684,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/pip/close' && req.method === 'POST') {
+      const curTime = liveVideoState?.currentTime || 0;
+      const vid = mainVideoState?.videoId || liveVideoState?.videoId || null;
       pipState.running = false;
       pipState.locked = false;
       pipState.closeRequested = true;
       killAllYtPip();
+      pushLiveCmd({ cmd: 'exit_pip_mode', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
       broadcastSse('pip-state', getPipPublicState());
       return sendJson(res, 200, getPipPublicState());
     }
@@ -679,21 +705,22 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/pip/command' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body.command === 'close') {
+        const curTime = Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : (liveVideoState?.currentTime || 0);
+        const vid = mainVideoState?.videoId || liveVideoState?.videoId || null;
         pipState.running = false;
         pipState.locked = false;
         pipState.closeRequested = true;
         killAllYtPip();
+        pushLiveCmd({ cmd: 'exit_pip_mode', videoId: vid, currentTime: curTime, paused: true, target: 'youtube-stage' });
         broadcastSse('pip-state', getPipPublicState());
       } else if (body.command === 'return_to_app') {
-        const vid = extractYouTubeId(body.videoId || liveVideoState?.videoId || '') || null;
+        const vid = extractYouTubeId(body.videoId || mainVideoState?.videoId || liveVideoState?.videoId || '') || null;
         const curTime = Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : (liveVideoState?.currentTime || 0);
         pipState.running = false;
         pipState.locked = false;
         pipState.closeRequested = true;
         killAllYtPip();
-        if (vid) {
-          pushLiveCmd({ cmd: 'resume_main', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
-        }
+        pushLiveCmd({ cmd: 'exit_pip_mode', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
         broadcastSse('pip-cmd', { command: 'return_to_app', videoId: vid, currentTime: curTime });
         broadcastSse('pip-state', getPipPublicState());
       } else if (body.command) {
