@@ -32,6 +32,7 @@ const DEFAULT_PIP_CONFIG = {
   },
   autoAdvanceQueue: true,
   lockAndScroll: false,
+  adblock: true,
   hotkeys: {
     playPause: 'Ctrl+Alt+Space',
     next: 'Ctrl+Alt+Right',
@@ -600,6 +601,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (typeof body.autoAdvanceQueue === 'boolean') cfg.autoAdvanceQueue = body.autoAdvanceQueue;
       if (typeof body.lockAndScroll === 'boolean') cfg.lockAndScroll = body.lockAndScroll;
+      if (typeof body.adblock === 'boolean') cfg.adblock = body.adblock;
       if (body.hotkeys && typeof body.hotkeys === 'object') {
         for (const k of Object.keys(DEFAULT_PIP_CONFIG.hotkeys)) {
           if (typeof body.hotkeys[k] === 'string' && body.hotkeys[k].trim()) {

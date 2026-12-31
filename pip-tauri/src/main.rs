@@ -142,12 +142,52 @@ fn build_yt_pip_init_script(server_url: &str) -> String {
         r#"(()=>{{
 if(window.__ytPipInit)return;window.__ytPipInit=true;
 const API='{0}';
+// Built-in YouTube AdBlock (player JSON strip + CSS hide + instant auto-skip)
+let __ytAdblockOn=true;
+fetch(API+'/api/pip/state').then(r=>r.ok?r.json():null).then(s=>{{if(s&&s.config&&s.config.adblock===false)__ytAdblockOn=false;}}).catch(()=>{{}});
+const __origFetch=window.fetch;
+if(typeof __origFetch==='function'){{
+  window.fetch=async function(...args){{
+    const resp=await __origFetch.apply(this,args);
+    try{{
+      const u=typeof args[0]==='string'?args[0]:(args[0]?.url||'');
+      if(__ytAdblockOn&&/\/youtubei\/v1\/player\b/i.test(u)){{
+        const clone=resp.clone();
+        const txt=await clone.text();
+        if(txt&&(txt.includes('adPlacements')||txt.includes('playerAds')||txt.includes('adSlots'))){{
+          const j=JSON.parse(txt);
+          delete j.adPlacements;delete j.playerAds;delete j.adSlots;
+          return new Response(JSON.stringify(j),{{status:resp.status,statusText:resp.statusText,headers:resp.headers}});
+        }}
+      }}
+    }}catch{{}}
+    return resp;
+  }};
+}}
+let __wasAd=false,__preAdMuted=false;
+setInterval(()=>{{
+  if(!__ytAdblockOn)return;
+  const p=document.querySelector('.html5-video-player');
+  const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+  const isAd=Boolean(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')));
+  if(isAd){{
+    if(!__wasAd&&v){{__wasAd=true;__preAdMuted=v.muted;}}
+    const sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,button[class*="skip-ad"]');
+    if(sk){{try{{sk.click();}}catch{{}}}}
+    if(v){{
+      try{{v.muted=true;v.playbackRate=16;if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-0.1);}}catch{{}}
+    }}
+  }}else if(__wasAd){{
+    __wasAd=false;
+    if(v){{try{{v.muted=__preAdMuted;v.playbackRate=1;}}catch{{}}}}
+  }}
+}},220);
 const injectCss=()=>{{
   if(document.getElementById('__yt-pip-css'))return;
   const s=document.createElement('style');s.id='__yt-pip-css';
   s.textContent=`
     html,body{{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important;}}
-    ytd-masthead,#masthead-container,#secondary,#below,#comments,tp-yt-app-drawer,#guide{{display:none!important;}}
+    ytd-masthead,#masthead-container,#secondary,#below,#comments,tp-yt-app-drawer,#guide,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container{{display:none!important;}}
     ytd-watch-flexy,#page-manager,#columns,#primary,#primary-inner,#player,#player-container-outer,#player-container-inner,#player-container,#ytd-player,.html5-video-player,.html5-video-container{{
       position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;background:#000!important;z-index:10!important;
     }}

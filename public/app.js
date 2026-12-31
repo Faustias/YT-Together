@@ -48,6 +48,7 @@
       dynInUnlocked: 'Enable in Unlocked mode',
       lockLabel: 'Lock (Click-through: ignores clicks & dragging)',
       autoQueueLabel: 'Auto-play next video in Queue',
+      adblockLabel: 'YouTube AdBlock (skip & hide ads in Feed and PiP)',
       hotkeysTitle: 'Global Hotkeys (work in games & while Locked)',
       emptyQueue: 'Queue is empty. Search YouTube or paste a link above.',
       emptySearch: 'Type a search query or paste a YouTube link.',
@@ -112,6 +113,7 @@
       dynInUnlocked: 'Включить в режиме Unlocked',
       lockLabel: 'Lock (сквозь клики: не кликается и не двигается)',
       autoQueueLabel: 'Автопереключение следующего видео из очереди',
+      adblockLabel: 'AdBlock для YouTube (скрывает и пропускает рекламу в ленте и PiP)',
       hotkeysTitle: 'Глобальные бинды (работают в играх и в Lock)',
       emptyQueue: 'Очередь пуста. Найдите видео или вставьте ссылку выше.',
       emptySearch: 'Введите запрос или вставьте ссылку YouTube.',
@@ -204,6 +206,7 @@
     pipDynUnlocked: document.getElementById('pipDynUnlocked'),
     pipLockToggle: document.getElementById('pipLockToggle'),
     pipAutoQueueToggle: document.getElementById('pipAutoQueueToggle'),
+    ytAdblockToggle: document.getElementById('ytAdblockToggle'),
     pipHotkeysGrid: document.getElementById('pipHotkeysGrid'),
     togetherDrawer: document.getElementById('togetherDrawer'),
     toast: document.getElementById('toast'),
@@ -588,6 +591,7 @@
     el.pipDynLock.checked = dyn.inLock !== false;
     el.pipDynUnlocked.checked = Boolean(dyn.inUnlocked);
     el.pipAutoQueueToggle.checked = cfg.autoAdvanceQueue !== false;
+    if (el.ytAdblockToggle) el.ytAdblockToggle.checked = cfg.adblock !== false;
 
     const hks = cfg.hotkeys || DEFAULT_HOTKEYS;
     const labels = I18N[state.lang]?.hkLabels || I18N.en.hkLabels;
@@ -751,6 +755,7 @@
   el.pipDynUnlocked.addEventListener('change', () => patchPipConfig({ dynamicOpacity: { inUnlocked: el.pipDynUnlocked.checked } }));
   el.pipLockToggle.addEventListener('change', () => api('/api/pip/lock', { method: 'POST', body: JSON.stringify({ locked: el.pipLockToggle.checked }) }).then(renderPipState).catch(() => {}));
   el.pipAutoQueueToggle.addEventListener('change', () => patchPipConfig({ autoAdvanceQueue: el.pipAutoQueueToggle.checked }));
+  el.ytAdblockToggle?.addEventListener('change', () => patchPipConfig({ adblock: el.ytAdblockToggle.checked }));
 
   // -------------------------------------------------------------------------
   // SSE Live Events from server.js (PiP state + youtube.com / yt-pip live video!)
