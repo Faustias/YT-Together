@@ -3,12 +3,21 @@
   "productName": "YouTube PiP",
   "version": "1.0.0",
   "identifier": "com.mediasource.youtubepip",
+  "build": {
+    "frontendDist": "../public"
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  },
   "app": {
     "withGlobalTauri": false,
     "windows": [],
-    "security": { "csp": null }
-  },
-  "bundle": {
-    "active": false
+    "security": {
+      "csp": null
+    }
   }
 }

@@ -210,11 +210,22 @@
   };
 
   let toastTimer = null;
-  function showToast(msg, ms = 2600) {
+  function showToast(msg, ms = 3200) {
     el.toast.textContent = msg;
-    el.toast.hidden = false;
+    if (typeof el.toast.showPopover === 'function') {
+      try { el.toast.hidePopover(); } catch {}
+      try { el.toast.showPopover(); } catch {}
+    } else {
+      el.toast.hidden = false;
+    }
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.toast.hidden = true; }, ms);
+    toastTimer = setTimeout(() => {
+      if (typeof el.toast.hidePopover === 'function') {
+        try { el.toast.hidePopover(); } catch {}
+      } else {
+        el.toast.hidden = true;
+      }
+    }, ms);
   }
 
   async function api(url, opts = {}) {
