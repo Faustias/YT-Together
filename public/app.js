@@ -631,8 +631,13 @@
 
   async function launchPip() {
     try {
-      const vid = state.currentVideo?.videoId || '';
-      await api('/api/pip/launch', { method: 'POST', body: JSON.stringify({ videoId: vid }) });
+      const cur = window.YTTogetherBridge?.getCurrentVideo?.();
+      const vid = cur?.videoId || '';
+      const curTime = cur?.currentTime || 0;
+      if (state.ytPlayer?.pauseVideo) {
+        try { state.ytPlayer.pauseVideo(); } catch {}
+      }
+      await api('/api/pip/launch', { method: 'POST', body: JSON.stringify({ videoId: vid, currentTime: curTime }) });
       showToast('YouTube PiP launched!');
     } catch (err) {
       showToast(err.message, 4000);
@@ -769,6 +774,30 @@
       const d = JSON.parse(ev.data);
       if (d.command === 'next') playNextInQueue();
       else if (d.command === 'prev') playPrevHistory();
+      else if (d.command === 'return_to_app') {
+        sendHubCtrl('youtube-focus');
+        if (d.videoId && state.mode === 'player') {
+          playVideo({ videoId: d.videoId }, { fromRemote: true, startAt: d.currentTime || 0, paused: false });
+        }
+      }
+    } catch {}
+  });
+  es.addEventListener('queue-updated', (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      if (Array.isArray(d.queue)) {
+        state.queue = d.queue;
+        renderQueue();
+      }
+      if (d.added && window.YTTogether?.isConnected?.()) {
+        window.YTTogether.addSharedQueueItem(d.added);
+      }
+    } catch {}
+  });
+  es.addEventListener('yt-fullscreen', (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      sendHubCtrl(d.fullscreen ? 'youtube-fullscreen?on=1' : 'youtube-fullscreen?on=0');
     } catch {}
   });
   es.addEventListener('yt-live', (ev) => {

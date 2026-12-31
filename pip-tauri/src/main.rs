@@ -18,11 +18,11 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, LWA_ALPHA,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION,
-    WS_DLGFRAME, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_THICKFRAME,
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsIconic, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
+    LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE,
+    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Deserialize, Clone)]
@@ -120,11 +120,12 @@ fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8, frame_changed: bo
         SetWindowLongPtrW(
             hwnd,
             GWL_STYLE,
-            style & !((WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME) as isize),
+            style & !((WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_MINIMIZEBOX) as isize),
         );
 
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED) as isize;
+        ex &= !(WS_EX_APPWINDOW as isize);
+        ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE) as isize;
         if locked {
             ex |= WS_EX_TRANSPARENT as isize;
         } else {
@@ -160,21 +161,39 @@ fn build_yt_pip_init_script(server_url: &str) -> String {
         r#"(()=>{{
 if(window.__ytPipInit)return;window.__ytPipInit=true;
 const API='{0}';
-// Built-in YouTube AdBlock (player JSON strip + CSS hide + instant auto-skip)
+// Brave-style YouTube AdBlock: ytInitialPlayerResponse trap + ad URL block + /player JSON strip + instant skip
 let __ytAdblockOn=true;
 fetch(API+'/api/pip/state').then(r=>r.ok?r.json():null).then(s=>{{if(s&&s.config&&s.config.adblock===false)__ytAdblockOn=false;}}).catch(()=>{{}});
+const __stripAds=(obj)=>{{
+  if(!obj||typeof obj!=='object')return obj;
+  try{{
+    delete obj.adPlacements;delete obj.playerAds;delete obj.adSlots;delete obj.adBreakHeartbeatParams;
+    if(obj.playerResponse&&typeof obj.playerResponse==='object'){{
+      delete obj.playerResponse.adPlacements;delete obj.playerResponse.playerAds;delete obj.playerResponse.adSlots;delete obj.playerResponse.adBreakHeartbeatParams;
+    }}
+  }}catch{{}}
+  return obj;
+}};
+try{{
+  let __ipr;
+  Object.defineProperty(window,'ytInitialPlayerResponse',{{
+    configurable:true,
+    get(){{return __ipr;}},
+    set(v){{__ipr=__ytAdblockOn?__stripAds(v):v;}}
+  }});
+}}catch{{}}
+const __isAdUrl=(u)=>/doubleclick\.net|googlesyndication\.com|googleadservices\.com|\/pagead\/|\/api\/stats\/ads|\/ptracking|\/get_midroll_info/i.test(String(u||''));
 const __origFetch=window.fetch;
 if(typeof __origFetch==='function'){{
   window.fetch=async function(...args){{
+    const u=typeof args[0]==='string'?args[0]:(args[0]?.url||'');
+    if(__ytAdblockOn&&__isAdUrl(u))return new Response('',{{status:200}});
     const resp=await __origFetch.apply(this,args);
     try{{
-      const u=typeof args[0]==='string'?args[0]:(args[0]?.url||'');
-      if(__ytAdblockOn&&/\/youtubei\/v1\/player\b/i.test(u)){{
-        const clone=resp.clone();
-        const txt=await clone.text();
+      if(__ytAdblockOn&&/\/youtubei\/v1\/(player|next)\b/i.test(u)){{
+        const txt=await resp.clone().text();
         if(txt&&(txt.includes('adPlacements')||txt.includes('playerAds')||txt.includes('adSlots'))){{
-          const j=JSON.parse(txt);
-          delete j.adPlacements;delete j.playerAds;delete j.adSlots;
+          const j=__stripAds(JSON.parse(txt));
           return new Response(JSON.stringify(j),{{status:resp.status,statusText:resp.statusText,headers:resp.headers}});
         }}
       }}
@@ -182,6 +201,11 @@ if(typeof __origFetch==='function'){{
     return resp;
   }};
 }}
+const __origXhrOpen=XMLHttpRequest.prototype.open;
+XMLHttpRequest.prototype.open=function(m,u,...rest){{
+  this.__ytBlocked=__ytAdblockOn&&__isAdUrl(u);
+  return __origXhrOpen.call(this,m,this.__ytBlocked?'data:text/plain,':u,...rest);
+}};
 let __wasAd=false,__preAdMuted=false;
 setInterval(()=>{{
   if(!__ytAdblockOn)return;
@@ -193,31 +217,27 @@ setInterval(()=>{{
     const sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,button[class*="skip-ad"]');
     if(sk){{try{{sk.click();}}catch{{}}}}
     if(v){{
-      try{{v.muted=true;v.playbackRate=16;if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-0.1);}}catch{{}}
+      try{{v.muted=true;v.playbackRate=16;if(Number.isFinite(v.duration)&&v.duration>0)v.currentTime=Math.max(0,v.duration-0.05);}}catch{{}}
     }}
   }}else if(__wasAd){{
     __wasAd=false;
     if(v){{try{{v.muted=__preAdMuted;v.playbackRate=1;}}catch{{}}}}
   }}
-}},220);
+}},160);
 const injectCss=()=>{{
-  const isWatch=/\/watch\b|\/shorts\b|\/live\b/i.test(location.pathname+location.search);
-  document.documentElement.classList.toggle('__yt-watch',isWatch);
   if(document.getElementById('__yt-pip-css'))return;
   const s=document.createElement('style');s.id='__yt-pip-css';
   s.textContent=`
-    html,body{{margin:0!important;padding:0!important;background:#0b0c10!important;scrollbar-width:none!important;}}
+    html,body{{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important;scrollbar-width:none!important;}}
     ::-webkit-scrollbar{{display:none!important;}}
-    ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container{{display:none!important;}}
-    html.__yt-watch,html.__yt-watch body{{overflow:hidden!important;background:#000!important;}}
-    html.__yt-watch ytd-masthead,html.__yt-watch #masthead-container,html.__yt-watch #secondary,html.__yt-watch #below,html.__yt-watch #comments,html.__yt-watch tp-yt-app-drawer,html.__yt-watch #guide{{display:none!important;}}
-    html.__yt-watch .html5-video-player{{
+    ytd-masthead,#masthead-container,#secondary,#below,#comments,tp-yt-app-drawer,#guide,ytd-browse,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container,.ytp-endscreen-content,.ytp-ce-element{{display:none!important;}}
+    .html5-video-player{{
       position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;
       max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;
       background:#000!important;z-index:2147483000!important;
     }}
-    html.__yt-watch .html5-video-container{{width:100%!important;height:100%!important;}}
-    html.__yt-watch video.html5-main-video{{
+    .html5-video-container{{width:100%!important;height:100%!important;}}
+    video.html5-main-video{{
       position:absolute!important;top:0!important;left:0!important;
       width:100vw!important;height:100vh!important;object-fit:contain!important;
     }}
@@ -225,11 +245,12 @@ const injectCss=()=>{{
     #__yt-pip-pill{{
       position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483646;
       display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;
-      background:rgba(14,16,24,0.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.18);
+      background:rgba(14,16,24,0.88);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.2);
       color:#fff;font:600 11px/1 Segoe UI,sans-serif;opacity:0;transition:opacity 0.16s;
     }}
     body:hover #__yt-pip-pill,html.__yt-hold #__yt-pip-pill{{opacity:1;}}
-    #__yt-pip-pill button{{border:none;background:rgba(255,255,255,0.1);color:#fff;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit;}}
+    #__yt-pip-pill button{{border:none;background:rgba(255,255,255,0.12);color:#fff;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit;}}
+    #__yt-pip-pill button:hover{{background:rgba(255,255,255,0.24);}}
     #__yt-pip-pill button.on{{background:#ff0033;}}
     #__yt-pip-pill input[type=range]{{width:64px;accent-color:#ff0033;cursor:pointer;}}
     @keyframes __ytTgFly{{0%{{opacity:0;transform:translate(0,14px) scale(0.5)}}16%{{opacity:1;transform:translate(calc(var(--d,0px)*0.25),-34px) scale(1.15)}}80%{{opacity:1}}100%{{opacity:0;transform:translate(var(--d,0px),-220px) scale(0.95)}}}}
@@ -239,14 +260,19 @@ const injectCss=()=>{{
 const ensurePill=()=>{{
   if(document.getElementById('__yt-pip-pill')||!document.body)return;
   const pill=document.createElement('div');pill.id='__yt-pip-pill';
-  pill.innerHTML=`<button id="__yt-dyn">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92"><button id="__yt-lock">🔓</button><button id="__yt-close">✕</button>`;
+  pill.innerHTML=`<button id="__yt-dyn" title="Dynamic Opacity">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92" title="Opacity"><button id="__yt-lock" title="Lock / Unlock">🔓</button><button id="__yt-back" title="Return to App">↩</button><button id="__yt-close" title="Close PiP">✕</button>`;
   document.body.appendChild(pill);
   pill.querySelector('#__yt-dyn').onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
   pill.querySelector('#__yt-op').oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
   pill.querySelector('#__yt-lock').onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
+  pill.querySelector('#__yt-back').onclick=()=>{{
+    const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+    fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'return_to_app',videoId:getVidId(),currentTime:v?v.currentTime:0}})}});
+  }};
   pill.querySelector('#__yt-close').onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
 }};
-setInterval(()=>{{injectCss();ensurePill();}},600);
+// Keep PiP strictly a pure video player (never show YouTube home feed!)
+setInterval(()=>{{injectCss();ensurePill();if(location.pathname==='/'&&lastVid){{location.replace('https://www.youtube.com/watch?v='+encodeURIComponent(lastVid));}}}},600);
 
 // Live Watch Together + Queue Sync inside YouTube PiP!
 let lastVid='',lastPaused=null,lastPush=0,lastCmdId=0,suppressUntil=0;
@@ -366,10 +392,21 @@ fn main() {
                     let mut last_hk: HashMap<String, Instant> = HashMap::new();
                     let mut drag_anchor: Option<(i32, i32, i32, i32)> = None;
                     let mut resize_anchor: Option<(i32, i32, i32, i32)> = None;
+                    let mut last_topmost = Instant::now();
 
                     apply_borderless_style(hwnd, false, 235, true);
 
                     loop {
+                        // Immune to Win+D & Minimize All Windows!
+                        unsafe {
+                            if IsIconic(hwnd) != 0 {
+                                ShowWindow(hwnd, SW_RESTORE);
+                                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            } else if last_topmost.elapsed() >= Duration::from_millis(500) {
+                                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                last_topmost = Instant::now();
+                            }
+                        }
                         let (locked, base_op, dyn_op, hks) = state_arc.lock().map(|g| g.clone()).unwrap_or((false, 0.92, DynOpacity::default(), HashMap::new()));
                         let hold_bind = hks.get("dragResize").map(|s| s.as_str()).unwrap_or("Ctrl+Alt");
                         let holding = is_combo_pressed(hold_bind);

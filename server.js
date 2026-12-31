@@ -146,7 +146,7 @@ function killAllYtPip() {
   } catch {}
 }
 
-function launchYtPip(overrideVideoId = null) {
+function launchYtPip(overrideVideoId = null, startTime = 0) {
   const exe = findYtPipExe();
   if (!exe) {
     return {
@@ -154,11 +154,20 @@ function launchYtPip(overrideVideoId = null) {
       error: 'yt-pip.exe is not built yet. Build via GitHub Actions or use the built-in browser PiP.',
     };
   }
-  killAllYtPip();
   const vid = overrideVideoId || liveVideoState?.videoId || store.queue[0]?.videoId || '';
-  const targetUrl = vid
-    ? `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`
-    : 'https://www.youtube.com/';
+  if (!vid) {
+    return {
+      ok: false,
+      error: 'Open a YouTube video first before launching PiP.',
+    };
+  }
+  const sec = Math.max(0, Math.floor(Number(startTime) || (liveVideoState?.videoId === vid ? (liveVideoState?.currentTime || 0) : 0)));
+  killAllYtPip();
+  // Pause the main app video immediately so PiP and App never play double audio
+  pushLiveCmd({ cmd: 'pause_main', target: 'youtube-stage' });
+  const targetUrl = sec > 1
+    ? `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}&t=${sec}s`
+    : `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`;
   const profileDir = path.join(DATA_DIR, 'yt-webview-profile');
   fs.mkdirSync(profileDir, { recursive: true });
 
@@ -179,7 +188,7 @@ function launchYtPip(overrideVideoId = null) {
   });
   proc.unref();
   broadcastSse('pip-state', getPipPublicState());
-  return { ok: true, targetUrl };
+  return { ok: true, targetUrl, videoId: vid, startTime: sec };
 }
 
 function getPipPublicState() {
@@ -515,6 +524,7 @@ const server = http.createServer(async (req, res) => {
         const item = { id: 'q_' + crypto.randomBytes(4).toString('hex'), ...meta, addedAt: Date.now() };
         store.queue.push(item);
         scheduleSave();
+        broadcastSse('queue-updated', { queue: store.queue, added: item });
         return sendJson(res, 200, { ok: true, item, queue: store.queue });
       }
       if (req.method === 'DELETE') {
@@ -522,8 +532,16 @@ const server = http.createServer(async (req, res) => {
         if (itemId) store.queue = store.queue.filter((q) => q.id !== itemId);
         else store.queue = [];
         scheduleSave();
+        broadcastSse('queue-updated', { queue: store.queue });
         return sendJson(res, 200, { ok: true, queue: store.queue });
       }
+    }
+
+    // True Fullscreen toggle from embedded youtube_stage -> MediaSource Hub
+    if (pathname === '/api/yt/fullscreen' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      broadcastSse('yt-fullscreen', { fullscreen: Boolean(body.fullscreen) });
+      return sendJson(res, 200, { ok: true });
     }
 
     // YouTube.com / PiP Live State & Remote Command Bridge (powers Watch Together in BOTH main window & PiP!)
@@ -617,7 +635,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/pip/launch' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const vid = extractYouTubeId(body.videoId || body.url || '') || null;
-      const result = launchYtPip(vid);
+      const startTime = Number(body.currentTime) || 0;
+      const result = launchYtPip(vid, startTime);
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 
@@ -644,6 +663,18 @@ const server = http.createServer(async (req, res) => {
         pipState.locked = false;
         pipState.closeRequested = true;
         killAllYtPip();
+        broadcastSse('pip-state', getPipPublicState());
+      } else if (body.command === 'return_to_app') {
+        const vid = extractYouTubeId(body.videoId || liveVideoState?.videoId || '') || null;
+        const curTime = Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : (liveVideoState?.currentTime || 0);
+        pipState.running = false;
+        pipState.locked = false;
+        pipState.closeRequested = true;
+        killAllYtPip();
+        if (vid) {
+          pushLiveCmd({ cmd: 'resume_main', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
+        }
+        broadcastSse('pip-cmd', { command: 'return_to_app', videoId: vid, currentTime: curTime });
         broadcastSse('pip-state', getPipPublicState());
       } else if (body.command) {
         broadcastSse('pip-cmd', { command: body.command });
