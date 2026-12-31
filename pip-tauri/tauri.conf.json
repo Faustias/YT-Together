@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "YouTube PiP",
+  "version": "1.0.0",
+  "identifier": "com.mediasource.youtubepip",
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": false
+  }
+}

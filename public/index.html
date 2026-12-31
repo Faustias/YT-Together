@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0b0c10">
+  <title>YouTube Service - MediaSource</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="yt-shell">
+    <!-- Left Sidebar: Account Feed + Search + Queue -->
+    <aside class="yt-sidebar" id="ytSidebar">
+      <div class="yt-sidebar-head">
+        <div class="yt-brand">
+          <span class="yt-logo-dot">▶</span>
+          <span>YouTube</span>
+        </div>
+        <div class="yt-lang-pill">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="ru">RU</button>
+        </div>
+      </div>
+
+      <!-- Mode Switcher: Real YouTube.com Account Feed vs Clean Player/Search -->
+      <div class="yt-nav-group">
+        <button type="button" class="yt-nav-btn active" id="modeFeedBtn" data-i18n="modeAccountFeed">YouTube.com Feed (Account)</button>
+        <button type="button" class="yt-nav-btn" id="modePlayerBtn" data-i18n="modePlayerSearch">Player &amp; Search</button>
+      </div>
+
+      <!-- Search Bar -->
+      <form class="yt-search-form" id="ytSearchForm">
+        <input type="search" class="input input-sm" id="ytSearchInput" data-i18n-placeholder="searchPlaceholder" placeholder="Search YouTube or paste link…">
+        <button type="submit" class="btn btn-primary btn-sm" data-i18n="goBtn">Go</button>
+      </form>
+
+      <!-- Sidebar Tabs: Queue vs Search Results -->
+      <div class="yt-side-tabs">
+        <button type="button" class="side-tab active" data-side-tab="queue">
+          <span data-i18n="queueTab">Queue</span>
+          <span class="badge" id="queueCountBadge">0</span>
+        </button>
+        <button type="button" class="side-tab" data-side-tab="search">
+          <span data-i18n="searchTab">Search</span>
+          <span class="badge" id="searchCountBadge">0</span>
+        </button>
+      </div>
+
+      <!-- Queue Panel -->
+      <div class="yt-side-panel scroller" id="sidePanelQueue">
+        <div class="yt-queue-add-bar">
+          <input type="url" class="input input-sm" id="queueUrlInput" data-i18n-placeholder="pasteUrlPlaceholder" placeholder="Paste YouTube URL to queue…">
+          <button type="button" class="btn btn-secondary btn-sm" id="queueAddBtn">+</button>
+        </div>
+        <div class="yt-list" id="queueList"></div>
+      </div>
+
+      <!-- Search Results Panel -->
+      <div class="yt-side-panel scroller" id="sidePanelSearch" hidden>
+        <div class="yt-list" id="searchResultsList"></div>
+      </div>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="yt-stage" id="ytStage">
+      <header class="yt-topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn glass" id="toggleSidebarBtn" title="Toggle sidebar">☰</button>
+          <span class="now-playing-label" id="nowPlayingLabel" data-i18n="readyLabel">YouTube Account Feed</span>
+        </div>
+        <div class="topbar-right">
+          <button type="button" class="btn btn-sm together-btn glass" id="togetherBtn">
+            <span class="live-dot" id="togetherDot" hidden></span>
+            <span id="togetherBtnLabel" data-i18n="togetherBtn">Watch Together</span>
+          </button>
+          <button type="button" class="icon-btn glass quick-pip-btn" id="quickLaunchPipBtn" data-i18n-title="quickPipTitle" title="Quick launch YouTube PiP">▶</button>
+          <button type="button" class="btn btn-sm pip-btn glass" id="openPipSettingsBtn">
+            <span data-i18n="pipBtn">YouTube PiP</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Real YouTube.com Account Feed Mount (native WebView2 hosted by MediaSource) -->
+      <div class="yt-webview-mount" id="ytWebviewMount">
+        <div class="yt-mount-placeholder" id="ytMountHint" data-i18n="loadingFeedHint">
+          Loading YouTube.com with your saved account… Sign in inside the YouTube page to see your personal recommendations!
+        </div>
+      </div>
+
+      <!-- Built-in Clean YouTube Player Stage (for Search, Queue & Browser fallback) -->
+      <div class="yt-player-stage" id="ytPlayerStage" hidden>
+        <div class="yt-player-frame" id="ytPlayerFrame">
+          <div id="ytIframeTarget"></div>
+          <div class="yt-reactions-layer" id="ytReactionsLayer" aria-hidden="true"></div>
+          <div class="yt-stage-react-bar glass" id="ytStageReactBar" hidden>
+            <div class="yt-stage-emojis" id="ytStageEmojis"></div>
+            <button type="button" class="yt-stage-q-btn" id="ytStageQueueBtn" title="Add current video to Queue">+ Q</button>
+          </div>
+        </div>
+        <div class="yt-player-bar">
+          <button type="button" class="btn btn-secondary btn-sm" id="prevQueueBtn">⏮</button>
+          <button type="button" class="btn btn-primary btn-sm" id="playPauseBtn">▶ / ❚❚</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="nextQueueBtn">⏭</button>
+          <span class="yt-bar-title" id="playerBarTitle">-</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="addCurrentToQueueBtn" data-i18n="addCurrentQueue">+ Queue</button>
+        </div>
+      </div>
+
+      <!-- Watch Together Slide-In Drawer -->
+      <aside class="together-drawer" id="togetherDrawer" hidden>
+        <div class="drawer-head">
+          <h2 data-i18n="togetherTitle">YouTube Watch Together</h2>
+          <button type="button" class="icon-btn" id="closeTogetherBtn">✕</button>
+        </div>
+        <div class="drawer-body scroller">
+          <!-- Setup View -->
+          <div id="tgSetupView" class="tg-stack">
+            <label class="field">
+              <span data-i18n="nickLabel">Your nickname</span>
+              <input type="text" id="tgNickInput" class="input input-sm" placeholder="Your name…">
+            </label>
+            <button type="button" class="btn btn-primary full-width" id="tgCreateBtn" data-i18n="createRoom">Create Room</button>
+            <div class="tg-row">
+              <input type="text" id="tgJoinCodeInput" class="input input-sm" placeholder="YT-4829">
+              <button type="button" class="btn btn-secondary btn-sm" id="tgJoinBtn" data-i18n="joinRoom">Join</button>
+            </div>
+            <details class="tg-conn-box">
+              <summary data-i18n="connModeTitle">Connection Mode (P2P / Relay / LAN)</summary>
+              <div class="tg-stack" style="margin-top:8px;">
+                <select id="tgConnMode" class="input input-sm">
+                  <option value="p2p" data-i18n="connP2P">P2P Direct + Auto Fallback (no VPN)</option>
+                  <option value="custom" data-i18n="connCustom">Custom Relay / Radmin VPN / LAN IP</option>
+                </select>
+                <div id="tgCustomBox" class="tg-stack" hidden>
+                  <input type="text" id="tgCustomUrl" class="input input-sm" placeholder="ws://26.x.x.x:47843">
+                  <button type="button" class="btn btn-secondary btn-sm full-width" id="tgLanBtn" data-i18n="lanStart">Start LAN / Radmin Relay</button>
+                  <div id="tgLanList" class="tg-stack" hidden></div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- Active Room View -->
+          <div id="tgRoomView" class="tg-stack" hidden>
+            <div class="tg-code-card">
+              <div class="tg-row">
+                <span class="tg-code" id="tgRoomCode">YT-0000</span>
+                <button type="button" class="btn btn-secondary btn-xs" id="tgCopyBtn" data-i18n="copyBtn">Copy</button>
+                <button type="button" class="btn btn-danger btn-xs" id="tgLeaveBtn" data-i18n="leaveBtn">Leave</button>
+              </div>
+              <span class="tg-badge" id="tgTransportBadge">Connecting…</span>
+            </div>
+
+            <div class="tg-subhead"><span data-i18n="participantsLabel">Participants</span><span class="badge" id="tgPeersCount">1</span></div>
+            <div class="tg-peers" id="tgPeersList"></div>
+
+            <div class="tg-subhead" data-i18n="reactionsLabel">Reactions (works in PiP too!)</div>
+            <div class="tg-reactions" id="tgDrawerReactions"></div>
+
+            <div class="tg-subhead" data-i18n="permsTitle">Room Permissions</div>
+            <div class="tg-stack">
+              <label class="field">
+                <span data-i18n="permSwitch">Who can switch videos</span>
+                <select id="tgPermSwitch" class="input input-sm">
+                  <option value="host" data-i18n="permHost">Host only</option>
+                  <option value="everyone" data-i18n="permEveryone">Everyone</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="permPause">Who can pause / play / seek</span>
+                <select id="tgPermPause" class="input input-sm">
+                  <option value="everyone" data-i18n="permEveryone">Everyone</option>
+                  <option value="host" data-i18n="permHost">Host only</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="permQueue">Who can add to Queue</span>
+                <select id="tgPermQueue" class="input input-sm">
+                  <option value="everyone" data-i18n="permEveryone">Everyone</option>
+                  <option value="host" data-i18n="permHost">Host only</option>
+                  <option value="off" data-i18n="permOff">Disabled</option>
+                </select>
+              </label>
+              <p class="hint" id="tgGuestPermHint" hidden data-i18n="guestPermHint">Only the Host can change room permissions.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- YouTube PiP Settings Modal (DoomScroll-style Lock, Dynamic Opacity, Opacity, Hotkeys) -->
+  <dialog id="pipDialog" class="modal" closedby="any">
+    <div class="modal-head">
+      <h2 data-i18n="pipDialogTitle">YouTube PiP Mode (Always on Top + Watch Together)</h2>
+      <form method="dialog"><button type="submit" class="icon-btn">✕</button></form>
+    </div>
+    <div class="modal-body scroller">
+      <div class="pip-status-row">
+        <span class="pip-dot" id="pipStatusDot"></span>
+        <span id="pipStatusText">PiP Offline</span>
+        <div style="margin-left:auto; display:flex; gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="pipLaunchBtn" data-i18n="pipLaunch">Launch PiP</button>
+          <button type="button" class="btn btn-danger btn-sm" id="pipCloseBtn" hidden data-i18n="pipClose">Close PiP</button>
+        </div>
+      </div>
+
+      <label class="field">
+        <div class="field-row">
+          <span data-i18n="opacityLabel">PiP Opacity</span>
+          <strong id="pipOpacityVal">92%</strong>
+        </div>
+        <input type="range" id="pipOpacityRange" min="15" max="100" value="92">
+      </label>
+
+      <div class="toggle-group">
+        <label class="toggle-row">
+          <input type="checkbox" id="pipDynToggle">
+          <span data-i18n="dynOpacityLabel">Dynamic Opacity (fade on hover, works in Lock)</span>
+        </label>
+        <div id="pipDynSettings" class="sub-box" hidden>
+          <label class="field">
+            <div class="field-row"><span data-i18n="dynHover">Hover opacity</span><strong id="pipDynHoverVal">25%</strong></div>
+            <input type="range" id="pipDynHoverRange" min="5" max="100" value="25">
+          </label>
+          <label class="field">
+            <div class="field-row"><span data-i18n="dynIdle">Not hovered opacity</span><strong id="pipDynIdleVal">95%</strong></div>
+            <input type="range" id="pipDynIdleRange" min="10" max="100" value="95">
+          </label>
+          <label class="toggle-row"><input type="checkbox" id="pipDynLock" checked><span data-i18n="dynInLock">Enable in Lock mode</span></label>
+          <label class="toggle-row"><input type="checkbox" id="pipDynUnlocked"><span data-i18n="dynInUnlocked">Enable in Unlocked mode</span></label>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="pipLockToggle">
+          <span data-i18n="lockLabel">Lock (Click-through: ignores clicks &amp; dragging)</span>
+        </label>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="pipAutoQueueToggle" checked>
+          <span data-i18n="autoQueueLabel">Auto-play next video in Queue</span>
+        </label>
+      </div>
+
+      <div class="hk-section">
+        <div class="tg-subhead" data-i18n="hotkeysTitle">Global Hotkeys (work in games &amp; while Locked)</div>
+        <div class="hk-grid" id="pipHotkeysGrid"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/app.js"></script>
+  <script src="/together.js"></script>
+</body>
+</html>

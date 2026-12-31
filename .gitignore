@@ -1,0 +1,7 @@
+data/
+pip-tauri/target/
+*.exe
+*.old
+*.new
+*.log
+.hub-commit

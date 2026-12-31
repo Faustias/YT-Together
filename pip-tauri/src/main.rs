@@ -1,0 +1,421 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+#[cfg(windows)]
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+#[cfg(windows)]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, LWA_ALPHA,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
+};
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DynOpacity {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default = "def_hover")]
+    hover_opacity: f64,
+    #[serde(default = "def_idle")]
+    idle_opacity: f64,
+    #[serde(default = "def_true")]
+    in_lock: bool,
+    #[serde(default)]
+    in_unlocked: bool,
+}
+
+fn def_hover() -> f64 { 0.25 }
+fn def_idle() -> f64 { 0.95 }
+fn def_true() -> bool { true }
+
+impl Default for DynOpacity {
+    fn default() -> Self {
+        Self { enabled: false, hover_opacity: 0.25, idle_opacity: 0.95, in_lock: true, in_unlocked: false }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct PipConfig {
+    #[serde(default = "def_op")]
+    opacity: f64,
+    #[serde(default)]
+    dynamic_opacity: DynOpacity,
+    #[serde(default)]
+    hotkeys: HashMap<String, String>,
+}
+
+fn def_op() -> f64 { 0.92 }
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ServerPipState {
+    #[serde(default)]
+    locked: bool,
+    #[serde(default)]
+    close_requested: bool,
+    config: Option<PipConfig>,
+}
+
+#[cfg(windows)]
+fn vk_from_name(name: &str) -> Option<i32> {
+    let n = name.trim().to_uppercase();
+    match n.as_str() {
+        "CTRL" | "CONTROL" => Some(0x11),
+        "ALT" => Some(0x12),
+        "SHIFT" => Some(0x10),
+        "SPACE" => Some(0x20),
+        "UP" => Some(0x26),
+        "DOWN" => Some(0x28),
+        "LEFT" => Some(0x25),
+        "RIGHT" => Some(0x27),
+        "PERIOD" | "." => Some(0xBE),
+        "COMMA" | "," => Some(0xBC),
+        _ if n.len() == 1 => {
+            let c = n.as_bytes()[0];
+            if (b'A'..=b'Z').contains(&c) || (b'0'..=b'9').contains(&c) { Some(c as i32) } else { None }
+        }
+        _ if n.starts_with('F') => n[1..].parse::<i32>().ok().filter(|v| (1..=12).contains(v)).map(|v| 0x6F + v),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn is_combo_pressed(combo: &str) -> bool {
+    let parts: Vec<&str> = combo.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() { return false; }
+    for p in parts {
+        let Some(vk) = vk_from_name(p) else { return false; };
+        let down = unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 };
+        if !down { return false; }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn is_vk_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(windows)]
+fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !((WS_CAPTION | WS_THICKFRAME) as isize));
+
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED) as isize;
+        if locked {
+            ex |= WS_EX_TRANSPARENT as isize;
+        } else {
+            ex &= !(WS_EX_TRANSPARENT as isize);
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+        let pref: i32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &pref as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+fn build_yt_pip_init_script(server_url: &str) -> String {
+    format!(
+        r#"(()=>{{
+if(window.__ytPipInit)return;window.__ytPipInit=true;
+const API='{0}';
+const injectCss=()=>{{
+  if(document.getElementById('__yt-pip-css'))return;
+  const s=document.createElement('style');s.id='__yt-pip-css';
+  s.textContent=`
+    html,body{{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important;}}
+    ytd-masthead,#masthead-container,#secondary,#below,#comments,tp-yt-app-drawer,#guide{{display:none!important;}}
+    ytd-watch-flexy,#page-manager,#columns,#primary,#primary-inner,#player,#player-container-outer,#player-container-inner,#player-container,#ytd-player,.html5-video-player,.html5-video-container{{
+      position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;background:#000!important;z-index:10!important;
+    }}
+    video.html5-main-video{{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;}}
+    html.__yt-locked .ytp-chrome-top,html.__yt-locked .ytp-chrome-bottom,html.__yt-locked .ytp-gradient-top,html.__yt-locked .ytp-gradient-bottom,html.__yt-locked #__yt-pip-pill{{opacity:0!important;pointer-events:none!important;}}
+    #__yt-pip-pill{{
+      position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483646;
+      display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;
+      background:rgba(14,16,24,0.86);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.18);
+      color:#fff;font:600 11px/1 Segoe UI,sans-serif;opacity:0;transition:opacity 0.16s;
+    }}
+    body:hover #__yt-pip-pill,html.__yt-hold #__yt-pip-pill{{opacity:1;}}
+    #__yt-pip-pill button{{border:none;background:rgba(255,255,255,0.1);color:#fff;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit;}}
+    #__yt-pip-pill button.on{{background:#ff0033;}}
+    #__yt-pip-pill input[type=range]{{width:64px;accent-color:#ff0033;cursor:pointer;}}
+    @keyframes __ytTgFly{{0%{{opacity:0;transform:translate(0,14px) scale(0.5)}}16%{{opacity:1;transform:translate(calc(var(--d,0px)*0.25),-34px) scale(1.15)}}80%{{opacity:1}}100%{{opacity:0;transform:translate(var(--d,0px),-220px) scale(0.95)}}}}
+  `;
+  (document.head||document.documentElement).appendChild(s);
+}};
+const ensurePill=()=>{{
+  if(document.getElementById('__yt-pip-pill')||!document.body)return;
+  const pill=document.createElement('div');pill.id='__yt-pip-pill';
+  pill.innerHTML=`<button id="__yt-dyn">◐ Dyn</button><input id="__yt-op" type="range" min="15" max="100" value="92"><button id="__yt-lock">🔓</button><button id="__yt-close">✕</button>`;
+  document.body.appendChild(pill);
+  pill.querySelector('#__yt-dyn').onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
+  pill.querySelector('#__yt-op').oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
+  pill.querySelector('#__yt-lock').onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
+  pill.querySelector('#__yt-close').onclick=()=>fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close'}})}});
+}};
+setInterval(()=>{{injectCss();ensurePill();}},600);
+
+// Live Watch Together + Queue Sync inside YouTube PiP!
+let lastVid='',lastPaused=null,lastPush=0,lastCmdId=0,suppressUntil=0;
+const getVidId=()=>{{
+  try{{
+    const u=new URL(location.href);
+    const v=u.searchParams.get('v');if(v)return v;
+    const m=u.pathname.match(/\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{{11}})/);
+    return m?m[1]:'';
+  }}catch{{return '';}}
+}};
+setInterval(()=>{{
+  const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+  const vid=getVidId();
+  if(!v||!vid)return;
+  const now=Date.now();
+  const changed=vid!==lastVid||(now>=suppressUntil&&Boolean(v.paused)!==lastPaused);
+  if(changed||now-lastPush>=1100){{
+    lastVid=vid;lastPaused=Boolean(v.paused);lastPush=now;
+    const title=(document.querySelector('h1.ytd-watch-metadata')?.textContent||document.title.replace(/ - YouTube$/i,'')).trim().slice(0,180);
+    fetch(API+'/api/yt/live-state',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{videoId:vid,title,paused:Boolean(v.paused),currentTime:v.currentTime||0,duration:v.duration||0,source:'yt-pip'}})}}).catch(()=>{{}});
+  }}
+}},650);
+
+setInterval(()=>{{
+  fetch(API+'/api/yt/live-cmd?since='+lastCmdId).then(r=>r.ok?r.json():null).then(d=>{{
+    if(!d||!Array.isArray(d.commands)||d.commands.length===0)return;
+    lastCmdId=d.latestId||lastCmdId;
+    for(const c of d.commands){{
+      const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
+      if(c.cmd==='open_video'&&c.videoId&&c.videoId!==getVidId()){{
+        suppressUntil=Date.now()+2000;
+        location.href='https://www.youtube.com/watch?v='+encodeURIComponent(c.videoId);
+      }}else if(c.cmd==='playback'&&v){{
+        suppressUntil=Date.now()+1000;
+        if(typeof c.currentTime==='number'&&Number.isFinite(c.currentTime)){{
+          const diff=c.currentTime-(v.currentTime||0);
+          if(c.seek||Math.abs(diff)>2.4){{try{{v.currentTime=c.currentTime;v.playbackRate=1;}}catch{{}}}}
+          else if(!c.paused&&Math.abs(diff)>0.4){{v.playbackRate=diff>0?1.08:0.93;}}
+          else{{v.playbackRate=1;}}
+        }}
+        if(c.paused){{try{{v.pause();}}catch{{}}lastPaused=true;}}
+        else{{try{{v.play().catch(()=>{{}});}}catch{{}}lastPaused=false;}}
+      }}else if(c.cmd==='reaction'&&c.emoji){{
+        const el=document.createElement('div');
+        const lp=16+Math.random()*68,dr=Math.round((Math.random()-0.5)*70);
+        el.style.cssText='position:fixed;bottom:48px;left:'+lp+'%;z-index:2147483647;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:2px;--d:'+dr+'px;animation:__ytTgFly 2.2s cubic-bezier(0.16,1,0.3,1) forwards;';
+        const em=document.createElement('span');em.style.cssText='font-size:30px;filter:drop-shadow(0 3px 10px rgba(0,0,0,0.8));';em.textContent=String(c.emoji);
+        const who=document.createElement('span');who.style.cssText='font-size:10px;font-weight:700;color:#fff;background:rgba(11,12,16,0.8);padding:1px 6px;border-radius:999px;font-family:Segoe UI,sans-serif;';who.textContent=String(c.senderName||'');
+        el.append(em,who);(document.body||document.documentElement).appendChild(el);
+        setTimeout(()=>el.remove(),2250);
+      }}
+    }}
+  }}).catch(()=>{{}});
+}},450);
+}})();"#,
+        server_url
+    )
+}
+
+fn main() {
+    let target_url = std::env::var("YT_PIP_URL").unwrap_or_else(|_| "https://www.youtube.com/".to_string());
+    let server_url = std::env::var("YT_SERVER_URL").unwrap_or_else(|_| "http://127.0.0.1:47842".to_string());
+    let data_dir = std::env::var("YT_WEBVIEW_DATA_DIR").ok();
+
+    tauri::Builder::default()
+        .setup(move |app| {
+            let parsed: tauri::Url = target_url.parse().unwrap_or_else(|_| "https://www.youtube.com/".parse().unwrap());
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+                .title("YouTube PiP")
+                .inner_size(512.0, 288.0)
+                .decorations(false)
+                .always_on_top(true)
+                .resizable(true)
+                .shadow(true)
+                .initialization_script(&build_yt_pip_init_script(&server_url));
+            if let Some(ref d) = data_dir {
+                builder = builder.data_directory(PathBuf::from(d));
+            }
+            let win = builder.build()?;
+
+            #[cfg(windows)]
+            {
+                let hwnd_val = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                let win_clone = win.clone();
+                let srv = server_url.clone();
+                let state_arc = Arc::new(Mutex::new((false, 0.92f64, DynOpacity::default(), HashMap::<String, String>::new())));
+                let st_poll = state_arc.clone();
+
+                // Config poll thread
+                thread::spawn(move || loop {
+                    if let Ok(resp) = ureq::get(&format!("{}/api/pip/state", srv)).timeout(Duration::from_secs(2)).call() {
+                        if let Ok(st) = resp.into_json::<ServerPipState>() {
+                            if st.close_requested {
+                                std::process::exit(0);
+                            }
+                            if let Ok(mut g) = st_poll.lock() {
+                                g.0 = st.locked;
+                                if let Some(cfg) = st.config {
+                                    g.1 = cfg.opacity;
+                                    g.2 = cfg.dynamic_opacity;
+                                    g.3 = cfg.hotkeys;
+                                }
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(260));
+                });
+
+                // 60Hz Win32 loop: Lock, Dynamic Opacity, Global Hotkeys, Hold+LMB Drag / Hold+RMB Resize
+                thread::spawn(move || {
+                    let hwnd = hwnd_val as HWND;
+                    let mut last_locked = false;
+                    let mut last_alpha: u8 = 235;
+                    let mut last_hold = false;
+                    let mut last_hk: HashMap<String, Instant> = HashMap::new();
+                    let mut drag_anchor: Option<(i32, i32, i32, i32)> = None;
+                    let mut resize_anchor: Option<(i32, i32, i32, i32)> = None;
+
+                    apply_borderless_style(hwnd, false, 235);
+
+                    loop {
+                        let (locked, base_op, dyn_op, hks) = state_arc.lock().map(|g| g.clone()).unwrap_or((false, 0.92, DynOpacity::default(), HashMap::new()));
+                        let hold_bind = hks.get("dragResize").map(|s| s.as_str()).unwrap_or("Ctrl+Alt");
+                        let holding = is_combo_pressed(hold_bind);
+
+                        let mut pt = POINT { x: 0, y: 0 };
+                        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                        unsafe {
+                            GetCursorPos(&mut pt);
+                            GetWindowRect(hwnd, &mut rc);
+                        }
+                        let hovered = pt.x >= rc.left && pt.x <= rc.right && pt.y >= rc.top && pt.y <= rc.bottom;
+
+                        // Dynamic Opacity
+                        let use_dyn = dyn_op.enabled && ((locked && dyn_op.in_lock) || (!locked && dyn_op.in_unlocked));
+                        let target_op = if holding {
+                            1.0
+                        } else if use_dyn {
+                            if hovered { dyn_op.hover_opacity } else { dyn_op.idle_opacity }
+                        } else {
+                            base_op
+                        };
+                        let alpha = (target_op.clamp(0.05, 1.0) * 255.0).round() as u8;
+                        let eff_locked = locked && !holding;
+
+                        if eff_locked != last_locked || alpha != last_alpha {
+                            apply_borderless_style(hwnd, eff_locked, alpha);
+                            if eff_locked != last_locked {
+                                let _ = win_clone.eval(if eff_locked {
+                                    "document.documentElement.classList.add('__yt-locked');"
+                                } else {
+                                    "document.documentElement.classList.remove('__yt-locked');"
+                                });
+                            }
+                            last_locked = eff_locked;
+                            last_alpha = alpha;
+                        }
+
+                        if holding != last_hold {
+                            let _ = win_clone.eval(if holding {
+                                "document.documentElement.classList.add('__yt-hold');"
+                            } else {
+                                "document.documentElement.classList.remove('__yt-hold');"
+                            });
+                            last_hold = holding;
+                        }
+
+                        // Hold + LMB Move / Hold + RMB Resize (16:9 friendly)
+                        let lmb = is_vk_down(0x01);
+                        let rmb = is_vk_down(0x02);
+                        let in_top_pill = pt.y - rc.top < 42;
+                        if holding && lmb && hovered && !in_top_pill {
+                            if let Some((sx, sy, wl, wt)) = drag_anchor {
+                                let nx = wl + (pt.x - sx);
+                                let ny = wt + (pt.y - sy);
+                                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); }
+                            } else {
+                                drag_anchor = Some((pt.x, pt.y, rc.left, rc.top));
+                            }
+                        } else {
+                            drag_anchor = None;
+                        }
+
+                        if holding && rmb && hovered {
+                            if let Some((sx, sy, sw, sh)) = resize_anchor {
+                                let nw = (sw + (pt.x - sx)).clamp(240, 1600);
+                                let nh = (sh + (pt.y - sy)).clamp(135, 900);
+                                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOACTIVATE); }
+                            } else {
+                                resize_anchor = Some((pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top));
+                            }
+                        } else {
+                            resize_anchor = None;
+                        }
+
+                        // Global Hotkeys (debounced 280ms)
+                        let mut check_hk = |key: &str, default_combo: &str| -> bool {
+                            let combo = hks.get(key).map(|s| s.as_str()).unwrap_or(default_combo);
+                            if !is_combo_pressed(combo) { return false; }
+                            let now = Instant::now();
+                            if let Some(prev) = last_hk.get(key) {
+                                if now.duration_since(*prev) < Duration::from_millis(320) { return false; }
+                            }
+                            last_hk.insert(key.to_string(), now);
+                            true
+                        };
+
+                        if check_hk("closeAll", "Ctrl+Alt+X") {
+                            let _ = ureq::post(&format!("{}/api/pip/command", server_url)).send_json(serde_json::json!({"command":"close"}));
+                            std::process::exit(0);
+                        }
+                        if check_hk("lock", "Ctrl+Alt+L") {
+                            let _ = ureq::post(&format!("{}/api/pip/lock", server_url)).send_json(serde_json::json!({}));
+                        }
+                        if check_hk("playPause", "Ctrl+Alt+Space") {
+                            let _ = win_clone.eval("(()=>{const v=document.querySelector('video.html5-main-video')||document.querySelector('video');if(v){if(v.paused)v.play();else v.pause();}})();");
+                        }
+                        if check_hk("seekFwd", "Ctrl+Alt+Period") {
+                            let _ = win_clone.eval("(()=>{const v=document.querySelector('video.html5-main-video')||document.querySelector('video');if(v)v.currentTime+=10;})();");
+                        }
+                        if check_hk("seekBack", "Ctrl+Alt+Comma") {
+                            let _ = win_clone.eval("(()=>{const v=document.querySelector('video.html5-main-video')||document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);})();");
+                        }
+                        if check_hk("next", "Ctrl+Alt+Right") {
+                            let _ = ureq::post(&format!("{}/api/pip/command", server_url)).send_json(serde_json::json!({"command":"next"}));
+                        }
+                        if check_hk("prev", "Ctrl+Alt+Left") {
+                            let _ = ureq::post(&format!("{}/api/pip/command", server_url)).send_json(serde_json::json!({"command":"prev"}));
+                        }
+
+                        thread::sleep(Duration::from_millis(16));
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running YouTube PiP");
+}
