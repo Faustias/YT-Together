@@ -11,15 +11,18 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
+};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, LWA_ALPHA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 
 #[derive(Debug, Deserialize, Clone)]
@@ -111,10 +114,14 @@ fn is_vk_down(vk: i32) -> bool {
 }
 
 #[cfg(windows)]
-fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8) {
+fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8, frame_changed: bool) {
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !((WS_CAPTION | WS_THICKFRAME) as isize));
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            style & !((WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME) as isize),
+        );
 
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         ex |= (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED) as isize;
@@ -125,7 +132,11 @@ fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8) {
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if frame_changed {
+            flags |= SWP_FRAMECHANGED;
+        }
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
 
         let pref: i32 = 2; // DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(
@@ -133,6 +144,13 @@ fn apply_borderless_style(hwnd: HWND, locked: bool, alpha: u8) {
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
             &pref as *const i32 as *const std::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
+        );
+        let border_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE (eliminates white border!)
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_none as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
         );
     }
 }
@@ -183,16 +201,27 @@ setInterval(()=>{{
   }}
 }},220);
 const injectCss=()=>{{
+  const isWatch=/\/watch\b|\/shorts\b|\/live\b/i.test(location.pathname+location.search);
+  document.documentElement.classList.toggle('__yt-watch',isWatch);
   if(document.getElementById('__yt-pip-css'))return;
   const s=document.createElement('style');s.id='__yt-pip-css';
   s.textContent=`
-    html,body{{margin:0!important;padding:0!important;background:#000!important;overflow:hidden!important;}}
-    ytd-masthead,#masthead-container,#secondary,#below,#comments,tp-yt-app-drawer,#guide,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container{{display:none!important;}}
-    ytd-watch-flexy,#page-manager,#columns,#primary,#primary-inner,#player,#player-container-outer,#player-container-inner,#player-container,#ytd-player,.html5-video-player,.html5-video-container{{
-      position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;background:#000!important;z-index:10!important;
+    html,body{{margin:0!important;padding:0!important;background:#0b0c10!important;scrollbar-width:none!important;}}
+    ::-webkit-scrollbar{{display:none!important;}}
+    ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#masthead-ad,.ytp-ad-overlay-container,.ytp-ad-message-container{{display:none!important;}}
+    html.__yt-watch,html.__yt-watch body{{overflow:hidden!important;background:#000!important;}}
+    html.__yt-watch ytd-masthead,html.__yt-watch #masthead-container,html.__yt-watch #secondary,html.__yt-watch #below,html.__yt-watch #comments,html.__yt-watch tp-yt-app-drawer,html.__yt-watch #guide{{display:none!important;}}
+    html.__yt-watch .html5-video-player{{
+      position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;
+      max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;
+      background:#000!important;z-index:2147483000!important;
     }}
-    video.html5-main-video{{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;}}
-    html.__yt-locked .ytp-chrome-top,html.__yt-locked .ytp-chrome-bottom,html.__yt-locked .ytp-gradient-top,html.__yt-locked .ytp-gradient-bottom,html.__yt-locked #__yt-pip-pill{{opacity:0!important;pointer-events:none!important;}}
+    html.__yt-watch .html5-video-container{{width:100%!important;height:100%!important;}}
+    html.__yt-watch video.html5-main-video{{
+      position:absolute!important;top:0!important;left:0!important;
+      width:100vw!important;height:100vh!important;object-fit:contain!important;
+    }}
+    html.__yt-locked .ytp-chrome-top,html.__yt-locked .ytp-chrome-bottom,html.__yt-locked .ytp-gradient-top,html.__yt-locked .ytp-gradient-bottom,html.__yt-locked .ytp-bezel,html.__yt-locked #__yt-pip-pill{{opacity:0!important;pointer-events:none!important;}}
     #__yt-pip-pill{{
       position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483646;
       display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;
@@ -292,7 +321,8 @@ fn main() {
                 .decorations(false)
                 .always_on_top(true)
                 .resizable(true)
-                .shadow(true)
+                .shadow(false)
+                .background_color(tauri::window::Color(0, 0, 0, 255))
                 .initialization_script(&build_yt_pip_init_script(&server_url));
             if let Some(ref d) = data_dir {
                 builder = builder.data_directory(PathBuf::from(d));
@@ -337,7 +367,7 @@ fn main() {
                     let mut drag_anchor: Option<(i32, i32, i32, i32)> = None;
                     let mut resize_anchor: Option<(i32, i32, i32, i32)> = None;
 
-                    apply_borderless_style(hwnd, false, 235);
+                    apply_borderless_style(hwnd, false, 235, true);
 
                     loop {
                         let (locked, base_op, dyn_op, hks) = state_arc.lock().map(|g| g.clone()).unwrap_or((false, 0.92, DynOpacity::default(), HashMap::new()));
@@ -365,7 +395,7 @@ fn main() {
                         let eff_locked = locked && !holding;
 
                         if eff_locked != last_locked || alpha != last_alpha {
-                            apply_borderless_style(hwnd, eff_locked, alpha);
+                            apply_borderless_style(hwnd, eff_locked, alpha, false);
                             if eff_locked != last_locked {
                                 let _ = win_clone.eval(if eff_locked {
                                     "document.documentElement.classList.add('__yt-locked');"
