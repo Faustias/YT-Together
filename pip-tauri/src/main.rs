@@ -174,20 +174,14 @@ const __stripAds=(obj)=>{{
   }}catch{{}}
   return obj;
 }};
-try{{
-  let __ipr;
-  Object.defineProperty(window,'ytInitialPlayerResponse',{{
-    configurable:true,
-    get(){{return __ipr;}},
-    set(v){{__ipr=__ytAdblockOn?__stripAds(v):v;}}
-  }});
-}}catch{{}}
 const __origJsonParse=JSON.parse;
 JSON.parse=function(text,reviver){{
   const res=__origJsonParse.call(this,text,reviver);
-  if(__ytAdblockOn&&res&&typeof res==='object'){{
-    if(res.adPlacements||res.playerAds||res.adSlots||res.playerResponse?.adPlacements)__stripAds(res);
-  }}
+  try{{
+    if(__ytAdblockOn&&res&&typeof res==='object'){{
+      if(res.adPlacements||res.playerAds||res.adSlots||res.playerResponse?.adPlacements)__stripAds(res);
+    }}
+  }}catch{{}}
   return res;
 }};
 const __isAdUrl=(u)=>/doubleclick\.net|googlesyndication\.com|googleadservices\.com|\/pagead\/|\/api\/stats\/ads|\/ptracking|\/get_midroll_info/i.test(String(u||''));
@@ -209,11 +203,6 @@ if(typeof __origFetch==='function'){{
     return resp;
   }};
 }}
-const __origXhrOpen=XMLHttpRequest.prototype.open;
-XMLHttpRequest.prototype.open=function(m,u,...rest){{
-  this.__ytBlocked=__ytAdblockOn&&__isAdUrl(u);
-  return __origXhrOpen.call(this,m,this.__ytBlocked?'data:text/plain,':u,...rest);
-}};
 let __wasAd=false,__preAdMuted=false;
 setInterval(()=>{{
   if(!__ytAdblockOn)return;
@@ -257,13 +246,32 @@ const injectCss=()=>{{
       color:#fff;font:600 11px/1 Segoe UI,sans-serif;opacity:0;transition:opacity 0.16s;
     }}
     body:hover #__yt-pip-pill,html.__yt-hold #__yt-pip-pill{{opacity:1;}}
-    #__yt-pip-pill button{{border:none;background:rgba(255,255,255,0.12);color:#fff;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit;}}
+    #__yt-pip-pill button{{border:none;background:rgba(255,255,255,0.12);color:#fff;border-radius:6px;padding:3px 7px;cursor:pointer;font:inherit;transition:background 0.14s,box-shadow 0.14s;}}
     #__yt-pip-pill button:hover{{background:rgba(255,255,255,0.24);}}
-    #__yt-pip-pill button.on{{background:#ff0033;}}
+    #__yt-pip-pill button.on{{background:#ff0033!important;color:#fff!important;box-shadow:0 0 10px rgba(255,0,51,0.55);}}
+    #__yt-pip-pill button.lock-on{{background:#f59e0b!important;color:#111!important;box-shadow:0 0 10px rgba(245,158,11,0.55);}}
     #__yt-pip-pill input[type=range]{{width:64px;accent-color:#ff0033;cursor:pointer;}}
+    .__yt-corner{{position:fixed;width:22px;height:22px;z-index:2147483645;display:grid;place-items:center;border-radius:6px;background:rgba(14,16,24,0.82);border:1px solid rgba(255,255,255,0.25);color:#fff;font:700 12px/1 Segoe UI,sans-serif;pointer-events:none;opacity:0;transition:opacity 0.12s;}}
+    .__yt-corner.vis{{opacity:1;}}
+    .__yt-c-tl{{top:4px;left:4px;}}.__yt-c-tr{{top:4px;right:4px;}}.__yt-c-bl{{bottom:4px;left:4px;}}.__yt-c-br{{bottom:4px;right:4px;}}
     @keyframes __ytTgFly{{0%{{opacity:0;transform:translate(0,14px) scale(0.5)}}16%{{opacity:1;transform:translate(calc(var(--d,0px)*0.25),-34px) scale(1.15)}}80%{{opacity:1}}100%{{opacity:0;transform:translate(var(--d,0px),-220px) scale(0.95)}}}}
   `;
   (document.head||document.documentElement).appendChild(s);
+}};
+const syncPillUi=(st)=>{{
+  if(!st)return;
+  const bDyn=document.getElementById('__yt-dyn');
+  const bLock=document.getElementById('__yt-lock');
+  const rng=document.getElementById('__yt-op');
+  if(bDyn)bDyn.classList.toggle('on',Boolean(st.config?.dynamicOpacity?.enabled));
+  if(bLock){{
+    bLock.classList.toggle('lock-on',Boolean(st.locked));
+    bLock.textContent=st.locked?'🔒':'🔓';
+  }}
+  if(rng&&typeof st.config?.opacity==='number'){{
+    const pct=String(Math.round(st.config.opacity*100));
+    if(document.activeElement!==rng)rng.value=pct;
+  }}
 }};
 const ensurePill=()=>{{
   if(document.getElementById('__yt-pip-pill')||!document.body)return;
@@ -276,9 +284,31 @@ const ensurePill=()=>{{
   const bClose=mkBtn('__yt-close','✕','Close PiP');
   pill.append(bDyn,rng,bLock,bBack,bClose);
   document.body.appendChild(pill);
-  bDyn.onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}}));
+  // Corner resize indicator arrows (visible only when cursor approaches corner)
+  const corners=[['tl','↖'],['tr','↗'],['bl','↙'],['br','↘']].map(([k,ch])=>{{
+    const d=document.createElement('div');d.className='__yt-corner __yt-c-'+k;d.textContent=ch;document.body.appendChild(d);return {{k,d}};
+  }});
+  document.addEventListener('mousemove',(e)=>{{
+    if(document.documentElement.classList.contains('__yt-locked')&&!document.documentElement.classList.contains('__yt-hold')){{
+      corners.forEach(c=>c.d.classList.remove('vis'));return;
+    }}
+    const w=window.innerWidth,h=window.innerHeight,m=32;
+    const nearL=e.clientX<=m,nearR=e.clientX>=w-m,nearT=e.clientY<=m,nearB=e.clientY>=h-m;
+    corners[0].d.classList.toggle('vis',nearL&&nearT);
+    corners[1].d.classList.toggle('vis',nearR&&nearT);
+    corners[2].d.classList.toggle('vis',nearL&&nearB);
+    corners[3].d.classList.toggle('vis',nearR&&nearB);
+  }});
+  document.addEventListener('mouseleave',()=>corners.forEach(c=>c.d.classList.remove('vis')));
+  // Prevent pause/click when user finishes dragging the PiP window!
+  let mdX=0,mdY=0,didDrag=false;
+  window.addEventListener('mousedown',(e)=>{{if(e.button===0){{mdX=e.screenX;mdY=e.screenY;didDrag=false;}}}},true);
+  window.addEventListener('mousemove',(e)=>{{if(e.buttons&1){{if(Math.hypot(e.screenX-mdX,e.screenY-mdY)>5)didDrag=true;}}}},true);
+  window.addEventListener('click',(e)=>{{if(didDrag&&!e.target?.closest?.('#__yt-pip-pill')){{e.preventDefault();e.stopPropagation();didDrag=false;}}}},true);
+
+  bDyn.onclick=()=>fetch(API+'/api/pip/state').then(r=>r.json()).then(st=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{dynamicOpacity:{{enabled:!st.config?.dynamicOpacity?.enabled}}}})}})).then(r=>r.json()).then(syncPillUi);
   rng.oninput=(e)=>fetch(API+'/api/pip/config',{{method:'PATCH',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{opacity:Number(e.target.value)/100}})}});
-  bLock.onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
+  bLock.onclick=()=>fetch(API+'/api/pip/lock',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}}).then(r=>r.json()).then(syncPillUi);
   bBack.onclick=()=>{{
     const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
     fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'return_to_app',videoId:getVidId(),currentTime:v?v.currentTime:0}})}});
@@ -287,7 +317,9 @@ const ensurePill=()=>{{
     const v=document.querySelector('video.html5-main-video')||document.querySelector('video');
     fetch(API+'/api/pip/command',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{command:'close',currentTime:v?v.currentTime:0}})}});
   }};
+  fetch(API+'/api/pip/state').then(r=>r.ok?r.json():null).then(syncPillUi).catch(()=>{{}});
 }};
+setInterval(()=>{{fetch(API+'/api/pip/state').then(r=>r.ok?r.json():null).then(syncPillUi).catch(()=>{{}});}},900);
 // Keep PiP strictly a pure video player (never show YouTube home feed - show Empty if no video!)
 setInterval(()=>{{
   injectCss();
@@ -431,7 +463,7 @@ fn main() {
                     let mut last_hold = false;
                     let mut last_hk: HashMap<String, Instant> = HashMap::new();
                     let mut drag_anchor: Option<(i32, i32, i32, i32)> = None;
-                    let mut resize_anchor: Option<(i32, i32, i32, i32)> = None;
+                    let mut resize_anchor: Option<(i32, i32, i32, i32, i32, i32, u8)> = None; // (sx,sy,wl,wt,sw,sh,corner: 0=RMB,1=TL,2=TR,3=BL,4=BR)
                     let mut last_topmost = Instant::now();
 
                     apply_borderless_style(hwnd, false, 235, true);
@@ -493,32 +525,76 @@ fn main() {
                             last_hold = holding;
                         }
 
-                        // Hold + LMB Move / Hold + RMB Resize (16:9 friendly)
+                        // Drag & Resize:
+                        // 1. In Unlocked mode (OR while holding bind): LMB near any corner resizes; LMB anywhere in body moves (without holding bind!).
+                        // 2. While holding bind: RMB also resizes freely.
                         let lmb = is_vk_down(0x01);
                         let rmb = is_vk_down(0x02);
-                        let in_top_pill = pt.y - rc.top < 42;
-                        if holding && lmb && hovered && !in_top_pill {
-                            if let Some((sx, sy, wl, wt)) = drag_anchor {
-                                let nx = wl + (pt.x - sx);
-                                let ny = wt + (pt.y - sy);
-                                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); }
+                        let can_interact = !eff_locked;
+                        let rel_x = pt.x - rc.left;
+                        let rel_y = pt.y - rc.top;
+                        let win_w = rc.right - rc.left;
+                        let win_h = rc.bottom - rc.top;
+                        let in_top_pill = rel_y < 42 && rel_x > 36 && rel_x < (win_w - 36);
+                        let in_bottom_bar = rel_y > (win_h - 46) && rel_x > 36 && rel_x < (win_w - 36);
+                        let cm = 28;
+                        let corner: u8 = if rel_x <= cm && rel_y <= cm { 1 }
+                            else if rel_x >= win_w - cm && rel_y <= cm { 2 }
+                            else if rel_x <= cm && rel_y >= win_h - cm { 3 }
+                            else if rel_x >= win_w - cm && rel_y >= win_h - cm { 4 }
+                            else { 0 };
+
+                        if let Some((sx, sy, wl, wt, sw, sh, mode)) = resize_anchor {
+                            let active_btn = if mode == 0 { holding && rmb } else { lmb };
+                            if active_btn {
+                                let dx = pt.x - sx;
+                                let dy = pt.y - sy;
+                                let (nx, ny, nw, nh) = match mode {
+                                    1 => { // Top-Left
+                                        let nw = (sw - dx).clamp(240, 1600);
+                                        let nh = (sh - dy).clamp(135, 900);
+                                        (wl + (sw - nw), wt + (sh - nh), nw, nh)
+                                    }
+                                    2 => { // Top-Right
+                                        let nw = (sw + dx).clamp(240, 1600);
+                                        let nh = (sh - dy).clamp(135, 900);
+                                        (wl, wt + (sh - nh), nw, nh)
+                                    }
+                                    3 => { // Bottom-Left
+                                        let nw = (sw - dx).clamp(240, 1600);
+                                        let nh = (sh + dy).clamp(135, 900);
+                                        (wl + (sw - nw), wt, nw, nh)
+                                    }
+                                    _ => { // Bottom-Right or Hold+RMB
+                                        let nw = (sw + dx).clamp(240, 1600);
+                                        let nh = (sh + dy).clamp(135, 900);
+                                        (wl, wt, nw, nh)
+                                    }
+                                };
+                                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, nw, nh, SWP_NOACTIVATE); }
                             } else {
-                                drag_anchor = Some((pt.x, pt.y, rc.left, rc.top));
+                                resize_anchor = None;
                             }
-                        } else {
-                            drag_anchor = None;
+                        } else if can_interact && hovered && lmb && corner != 0 && drag_anchor.is_none() {
+                            resize_anchor = Some((pt.x, pt.y, rc.left, rc.top, win_w, win_h, corner));
+                        } else if holding && rmb && hovered && drag_anchor.is_none() {
+                            resize_anchor = Some((pt.x, pt.y, rc.left, rc.top, win_w, win_h, 0));
                         }
 
-                        if holding && rmb && hovered {
-                            if let Some((sx, sy, sw, sh)) = resize_anchor {
-                                let nw = (sw + (pt.x - sx)).clamp(240, 1600);
-                                let nh = (sh + (pt.y - sy)).clamp(135, 900);
-                                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOACTIVATE); }
-                            } else {
-                                resize_anchor = Some((pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top));
+                        if resize_anchor.is_none() {
+                            if let Some((sx, sy, wl, wt)) = drag_anchor {
+                                if lmb {
+                                    let nx = wl + (pt.x - sx);
+                                    let ny = wt + (pt.y - sy);
+                                    if (pt.x - sx).abs() > 3 || (pt.y - sy).abs() > 3 {
+                                        unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); }
+                                    }
+                                } else {
+                                    drag_anchor = None;
+                                }
+                            } else if can_interact && lmb && hovered && corner == 0 && !in_top_pill && !in_bottom_bar {
+                                drag_anchor = Some((pt.x, pt.y, rc.left, rc.top));
                             }
-                        } else {
-                            resize_anchor = None;
                         }
 
                         // Global Hotkeys (debounced 280ms)

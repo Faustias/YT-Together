@@ -160,7 +160,7 @@ function launchYtPip(overrideVideoId = null, startTime = 0) {
   const sec = vid ? Math.max(0, Math.floor(Number(startTime) || (mainVideoState?.videoId === vid ? (mainVideoState?.currentTime || 0) : 0))) : 0;
   killAllYtPip();
   if (vid) {
-    // Mute main player & show "Playing in PiP" badge (just like browser PiP - scrubbing & pause still work!)
+    // Pause main player immediately so video transfers seamlessly to PiP (no double playback!)
     pushLiveCmd({ cmd: 'enter_pip_mode', target: 'youtube-stage' });
   }
   const targetUrl = vid
@@ -554,13 +554,10 @@ const server = http.createServer(async (req, res) => {
         const source = String(body.source || 'youtube-stage');
         const vid = extractYouTubeId(body.videoId || body.url || '');
         if (!vid) {
-          // User left /watch (no video active in main player) -> clear state & show Empty in PiP!
+          // User left /watch on main page (e.g. browsing Home/Search) -> clear mainVideoState,
+          // but DO NOT stop or clear an already-playing PiP video!
           if (source === 'youtube-stage') {
             mainVideoState = null;
-            liveVideoState = null;
-            if (pipState.running) {
-              pushLiveCmd({ cmd: 'empty', target: 'yt-pip' });
-            }
             broadcastSse('yt-live', { videoId: '', empty: true });
           }
           return sendJson(res, 200, { ok: true });
@@ -597,13 +594,9 @@ const server = http.createServer(async (req, res) => {
             }
           }
         } else if (source === 'yt-pip') {
-          // If main page has NO video, force PiP back to Empty!
-          if (!mainVideoState || !mainVideoState.videoId) {
-            pushLiveCmd({ cmd: 'empty', target: 'yt-pip' });
-            return sendJson(res, 200, { ok: true });
-          }
-          // Mirror PiP pause/seek back to main page so both timelines stay 100% locked together!
-          if (explicitSeek || explicitPause) {
+          // PiP keeps playing independently even if user browsed away on main page;
+          // if main page has the same video open, keep its timeline/pause synced!
+          if (mainVideoState && mainVideoState.videoId === vid && (explicitSeek || explicitPause)) {
             pushLiveCmd({ cmd: 'playback', paused: isPaused, currentTime: curTime, seek: true, target: 'youtube-stage' });
           }
         }
@@ -714,13 +707,13 @@ const server = http.createServer(async (req, res) => {
         pushLiveCmd({ cmd: 'exit_pip_mode', videoId: vid, currentTime: curTime, paused: true, target: 'youtube-stage' });
         broadcastSse('pip-state', getPipPublicState());
       } else if (body.command === 'return_to_app') {
-        const vid = extractYouTubeId(body.videoId || mainVideoState?.videoId || liveVideoState?.videoId || '') || null;
+        const vid = extractYouTubeId(body.videoId || liveVideoState?.videoId || mainVideoState?.videoId || '') || null;
         const curTime = Number.isFinite(Number(body.currentTime)) ? Number(body.currentTime) : (liveVideoState?.currentTime || 0);
         pipState.running = false;
         pipState.locked = false;
         pipState.closeRequested = true;
         killAllYtPip();
-        pushLiveCmd({ cmd: 'exit_pip_mode', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
+        pushLiveCmd({ cmd: 'resume_main', videoId: vid, currentTime: curTime, paused: false, target: 'youtube-stage' });
         broadcastSse('pip-cmd', { command: 'return_to_app', videoId: vid, currentTime: curTime });
         broadcastSse('pip-state', getPipPublicState());
       } else if (body.command) {
